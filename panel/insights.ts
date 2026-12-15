@@ -111,6 +111,8 @@ export function creditsPerRequest(file: UsageFile, accountId: string): { value: 
   for (const s of file.sessions) {
     if (typeof since === 'number' && s.firstUsed < since) continue
     const per = s.accounts?.find((a) => a.accountId === accountId)
+    // A session split over other accounts only is not this account's work.
+    if (!per && s.accounts?.length) continue
     credits += per ? per.estCredits : s.estCredits
     requests += per ? per.requests : s.requests
   }
@@ -146,6 +148,7 @@ export function burnFor(
   let earliest = now
   for (const s of sessions) {
     const per = s.accounts?.find((a) => a.accountId === acc.id)
+    if (!per && s.accounts?.length) continue
     const last = per?.lastUsed ?? s.lastUsed
     if (last < cutoff) continue
     credits += per ? per.estCredits : s.estCredits
@@ -529,4 +532,28 @@ export function sortSessions(list: SessionUsage[], sort: SessionSort): SessionUs
 export function requests7d(accountId: string, burn: BurnTotal[] | undefined): number | null {
   const b = burn?.find((x) => x.accountId === accountId)
   return typeof b?.requests === 'number' ? b.requests : null
+}
+
+/**
+ * The account a panel should open on: the one the given session used last, else the one with
+ * the most recent activity in any session, else null (caller falls back to the first account).
+ *
+ * @param file the snapshot
+ * @param sessionId the active OpenCode session, or null when none is known
+ * @returns an account id that is still signed in, or null
+ */
+export function defaultAccountId(file: UsageFile, sessionId: string | null): string | null {
+  const signedIn = new Set(file.accounts.map((a) => a.id))
+  const latest = (sessions: SessionUsage[]): string | null => {
+    let best: { id: string; at: number } | null = null
+    for (const s of sessions) {
+      for (const a of s.accounts ?? []) {
+        if (!signedIn.has(a.accountId)) continue
+        if (!best || a.lastUsed > best.at) best = { id: a.accountId, at: a.lastUsed }
+      }
+    }
+    return best?.id ?? null
+  }
+  const own = sessionId ? latest(file.sessions.filter((s) => s.sessionId === sessionId)) : null
+  return own ?? latest(file.sessions)
 }

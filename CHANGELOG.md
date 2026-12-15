@@ -4,6 +4,19 @@ All notable changes to this panel are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0]
+
+### Added
+
+- **Plugin settings.** A footer link opens an editor for the plugin's `kiro.json`: every setting with a plain-language explanation, its default and validation. Only changed keys are written; unknown keys, `api_key` and `idc_*` are untouched. Changes apply after an OpenCode restart, and the panel says so.
+- `contributes.filesystem` now also lists the three `kiro.json` locations (read and write).
+- **The panel opens on the account the active session used**, else the most recently active one. Clicking an account keeps your choice until you switch session.
+
+### Fixed
+
+- **Two accounts: credits / request and the pace fallback no longer count sessions served only by the other account.**
+- **The selected account and its colour follow the account id**, not its position in the list, so a reordered snapshot no longer moves the view to another account.
+
 ## [1.4.0]
 
 ### Changed

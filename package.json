@@ -1,12 +1,13 @@
 {
   "name": "@servoy/kiro-usage-panel",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "license": "MIT",
   "description": "OpenChamber panel showing AWS Kiro credit usage for the opencode-kiro-auth plugin",
   "scripts": {
     "build": "bun scripts/build.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
   },
   "openchamber": {
     "apiVersion": 1,
@@ -27,7 +28,10 @@
       "filesystem": [
         "~/.config/opencode/kiro-usage.json",
         "~/AppData/Roaming/opencode/kiro-usage.json",
-        "~/.servoy/opencode/kiro-usage.json"
+        "~/.servoy/opencode/kiro-usage.json",
+        "~/.config/opencode/kiro.json",
+        "~/AppData/Roaming/opencode/kiro.json",
+        "~/.servoy/opencode/kiro.json"
       ]
     }
   },

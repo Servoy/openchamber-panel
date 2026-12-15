@@ -15,6 +15,7 @@ import { applyHostReady, mountBanner, mountEmpty } from '@openchamber/sdk/ui'
 import type { AccountUsage, PluginInstance, SessionUsage, TokenCounts, UsageFile } from './schema'
 import {
   aggregateTools,
+  defaultAccountId,
   recentBurn,
   creditsPerRequest,
   isPreMetering,
@@ -65,6 +66,8 @@ import {
   type Tone
 } from './ui'
 import { STYLES } from './styles'
+import { EDITABLE_KEYS, parseSetting, SETTING_GROUPS } from './settings'
+import { changedKeys, firstError, renderSettings, type DraftValue, type SettingsState } from './settingsView'
 
 /**
  * Where the plugin may have written kiro-usage.json, tried in order.
@@ -82,6 +85,10 @@ const USAGE_FILES = [
   // plugin follows XDG_CONFIG_HOME, so its state then lives here instead.
   '~/.servoy/opencode/kiro-usage.json'
 ]
+/** The plugin config sits next to the usage snapshot it wrote. */
+const dirOf = (path: string): string => path.slice(0, path.lastIndexOf('/'))
+// Directory of the freshest usage snapshot; kiro.json is edited in the same one.
+let usageDir: string | null = null
 const POLL_MS = 10_000
 // Beyond this the snapshot is treated as stale — the plugin syncs at most once a
 // minute and only after a request, so this flags "no fresh reading lately".
@@ -115,7 +122,10 @@ let currentSessionTitle: string | null = null
 // would make the projection flicker away on a repaint.
 const lastResetAt = new Map<string, number>()
 // Which account is shown; kept across repaints so a poll does not reset it.
-let accountIdx = 0
+let selectedAccountId: string | null = null
+// True once the reader clicked an account. Until then the panel follows the active session's account;
+// a session change hands control back to that.
+let accountPicked = false
 // Drill-down: the session whose full breakdown is open, or null for the overview.
 let detailId: string | null = null
 // A view change (open/close drill-down) starts at the top; a poll repaint keeps
@@ -310,7 +320,7 @@ function tile(
   return t
 }
 
-// Colours per account, by its position in the current account list, so an
+// Colours per account, by the rank of its id in the current account list, so an
 // account keeps its colour across rows. An account no longer in the list (removed
 // or signed out) is muted: the session rows still carry its share for up to 7 days.
 const ACCT_COLORS = ['var(--oc-primary)', 'var(--oc-info)', 'var(--oc-success)', 'var(--oc-warning)']
@@ -323,13 +333,31 @@ interface AcctInfo {
 
 function acctInfo(c: Ctx, accountId: string): AcctInfo {
   const i = c.file.accounts.findIndex((a) => a.id === accountId)
+  // The colour follows the id's rank, not its place in the list, so it survives a reorder.
+  const rank = [...c.file.accounts.map((a) => a.id)].sort().indexOf(accountId)
   // --oc-muted, not --oc-subtle: subtle is meant for borders and is near-invisible on the panel background.
   if (i === -1) return { label: accountId.slice(0, 6), color: 'var(--oc-muted)', removed: true }
-  return {
-    label: c.file.accounts[i]!.email.split('@')[0]!,
-    color: ACCT_COLORS[i % ACCT_COLORS.length]!,
-    removed: false
-  }
+  const email = c.file.accounts[i]!.email
+  const local = email.split('@')[0]!
+  // Two accounts can share a local part (rene@a.com, rene@b.com): then only the full address tells them apart.
+  const clash = c.file.accounts.some((o, j) => j !== i && o.email.split('@')[0] === local)
+  return { label: clash ? email : local, color: ACCT_COLORS[rank % ACCT_COLORS.length]!, removed: false }
+}
+
+/** More than one account is signed in, so every figure must say which account it belongs to. */
+const isMultiAccount = (c: Ctx): boolean => c.file.accounts.length > 1
+
+/** A small "● name" tag for one account, used wherever a row belongs to a single account. */
+function acctTag(c: Ctx, accountId: string, cls = 'acct-tag'): HTMLElement {
+  const info = acctInfo(c, accountId)
+  const tag = el('span', cls)
+  const dot = tag.appendChild(el('span', 'dot'))
+  dot.style.background = info.color
+  // A removed account has no name any more, only an id: say "removed" and keep the id in the tooltip.
+  tag.appendChild(el('span', info.removed ? 'acct-tag-name acct-gone' : 'acct-tag-name', info.removed ? 'removed' : info.label))
+  const email = c.file.accounts.find((a) => a.id === accountId)?.email
+  tag.title = email ?? `${accountId.slice(0, 8)}… (no longer signed in)`
+  return tag
 }
 
 /** One account's chip: colour dot, name (or short id + "removed"), then the numbers. */
@@ -398,7 +426,7 @@ function renderAccountChips(parent: HTMLElement, c: Ctx): void {
   const row = parent.appendChild(el('div', 'chips'))
   row.setAttribute('role', 'tablist')
   row.setAttribute('aria-label', 'Kiro account')
-  accounts.forEach((a, i) => {
+  accounts.forEach((a) => {
     const on = a.id === c.acc.id
     const chip = row.appendChild(el('button', `chip${on ? ' on' : ''}`))
     chip.setAttribute('type', 'button')
@@ -406,12 +434,17 @@ function renderAccountChips(parent: HTMLElement, c: Ctx): void {
     chip.setAttribute('aria-selected', String(on))
     const left = Math.max(0, a.limit - a.used)
     const t = toneFor(a.pct, left)
+    const info = acctInfo(c, a.id)
+    // The dot is the account's colour, the same everywhere; the percentage carries the health.
     const dot = chip.appendChild(el('span', 'dot'))
-    dot.style.background = toneVar(t)
-    chip.appendChild(el('span', 'chip-name', a.email.split('@')[0]))
-    chip.appendChild(el('span', 'mono xs subtle', `${a.pct}%`))
+    dot.style.background = info.color
+    chip.title = a.email
+    chip.appendChild(el('span', 'chip-name', info.label))
+    const pctEl = chip.appendChild(el('span', 'mono xs subtle', `${a.pct}%`))
+    if (t !== 'success') pctEl.style.color = toneText(t)
     chip.addEventListener('click', () => {
-      accountIdx = i
+      selectedAccountId = a.id
+      accountPicked = true
       repaint()
     })
   })
@@ -426,7 +459,12 @@ function renderHero(parent: HTMLElement, c: Ctx): void {
   const tone: Tone = pct != null ? toneFor(pct, proj.remaining) : 'success'
 
   const head = card.appendChild(el('div', 'acc-head'))
-  head.appendChild(el('span', 'avatar', (acc.email[0] || '?').toUpperCase()))
+  const avatar = head.appendChild(el('span', 'avatar', (acc.email[0] || '?').toUpperCase()))
+  if (isMultiAccount(c)) {
+    const colour = acctInfo(c, acc.id).color
+    avatar.style.background = `color-mix(in srgb, ${colour} 22%, transparent)`
+    avatar.style.color = colour
+  }
   head.appendChild(el('span', 'acc-email', acc.email))
   if (!acc.isHealthy) head.appendChild(el('span', 'pill pill-error', 'unhealthy'))
   head.appendChild(el('span', 'pill mono', acc.region))
@@ -784,7 +822,8 @@ function toolName(parent: HTMLElement, name: string): void {
 function renderTools(parent: HTMLElement, c: Ctx): void {
   const agg = aggregateTools(c.file)
   const box = section(parent, 'Tool usage', {
-    info: 'Tool calls counted from OpenCode’s history. Kiro reports no cost per tool call, so the ranking is by number of calls.'
+    info: `Tool calls counted from OpenCode’s history. Kiro reports no cost per tool call, so the ranking is by number of calls.${ALL_ACCOUNTS_INFO(c)}`,
+    right: isMultiAccount(c) ? el('span', 'xs subtle', 'all accounts') : undefined
   })
   if (!agg) {
     box.appendChild(emptyNote('Tool usage not reported: the plugin does not store tool calls yet.'))
@@ -879,6 +918,10 @@ function tokenBreakdown(box: HTMLElement, t: TokenCounts, requests: number | nul
 const PRE_METERING_INFO =
   'Sessions begun before per-response metering carry credits apportioned from the account counter. Several OpenCode instances could book the same rise, so those run high (measured roughly 1.4 to 1.7 times the counter). Newer sessions are metered per response.'
 
+/** OpenCode records no account per message, so tokens and tools cannot be split per account. */
+const ALL_ACCOUNTS_INFO = (c: Ctx): string =>
+  isMultiAccount(c) ? ' OpenCode records no account per message, so this covers all accounts together, not only the one selected above.' : ''
+
 /** What the token numbers are, since Kiro reports none itself. */
 const TOKENS_INFO =
   'Estimated by the plugin: Kiro sends no token counts. Output is about 4 characters per token of the reply, reasoning and tool input. Input is Kiro’s context percentage times the model window the plugin assumes (1M for auto), so it is off if auto routes to a model with another window. Kiro bills credits per request, so tokens do not convert to credits.'
@@ -887,7 +930,8 @@ function renderTokens(parent: HTMLElement, c: Ctx): void {
   const box = section(parent, 'Tokens', {
     est: true,
     src: 'plugin',
-    info: TOKENS_INFO
+    info: `${TOKENS_INFO}${ALL_ACCOUNTS_INFO(c)}`,
+    right: isMultiAccount(c) ? el('span', 'xs subtle', 'all accounts') : undefined
   })
   const sum = tokenSummary(c.file, accountsInUse(c.file))
   if (!sum) {
@@ -912,18 +956,22 @@ function renderAccounts(parent: HTMLElement, c: Ctx): void {
     info: 'Credits left and requests are exact; burn per day is an estimate.'
   })
   const list = box.appendChild(el('div', 'acct-list'))
-  c.file.accounts.forEach((a, i) => {
+  c.file.accounts.forEach((a) => {
     const left = Math.max(0, a.limit - a.used)
     const t = toneFor(a.pct, left)
     const b = list.appendChild(el('button', `acct-row${a.id === c.acc.id ? ' on' : ''}`))
     b.setAttribute('type', 'button')
     b.addEventListener('click', () => {
-      accountIdx = i
+      selectedAccountId = a.id
+      accountPicked = true
       repaint()
     })
     b.appendChild(ring(a.pct, t, 34, 9, false))
     const mid = b.appendChild(el('div', 'acct-mid'))
-    mid.appendChild(el('div', 'acct-name', a.email))
+    const nameRow = mid.appendChild(el('div', 'acct-name'))
+    const adot = nameRow.appendChild(el('span', 'dot'))
+    adot.style.background = acctInfo(c, a.id).color
+    nameRow.appendChild(el('span', 'acct-name-text', a.email))
     const meta = mid.appendChild(el('div', 'xs subtle mono'))
     meta.appendChild(el('span', undefined, `${fmt(left, 0)} left`))
     const burn = recentBurn(c.file, a, c.now)
@@ -1047,6 +1095,12 @@ function renderSessionRow(
 
   // One line: project, requests, age. Tools, turns and context live in the drill-down.
   const meta = row.appendChild(el('div', 'srow-meta mono xs subtle'))
+  // With several accounts signed in, a session that ran on one account says which.
+  const only = s.accounts?.length === 1 ? s.accounts[0] : undefined
+  if (isMultiAccount(c) && only) {
+    meta.appendChild(acctTag(c, only.accountId, 'acct-tag srow-acct'))
+    meta.appendChild(el('span', undefined, '\u00a0·\u00a0'))
+  }
   const dir = projectDir(s)
   const project = dir ? dir.split('/').filter(Boolean).pop() : undefined
   if (project && project !== name.text) {
@@ -1140,6 +1194,11 @@ function renderDetail(parent: HTMLElement, c: Ctx, s: SessionUsage): void {
 
   const facts = head.appendChild(el('div', 'details'))
   facts.appendChild(detailRow('Active', `${fmtAgo(s.firstUsed, c.now)} → ${fmtAgo(s.lastUsed, c.now)} · ${fmtDuration(span)}`))
+  if (isMultiAccount(c) && s.accounts?.length === 1) {
+    const r = facts.appendChild(el('div', 'detail-row'))
+    r.appendChild(el('span', 'subtle xs', 'Account'))
+    r.appendChild(acctTag(c, s.accounts[0]!.accountId))
+  }
 
   const turnBox = section(parent, 'What it did', {
     info:
@@ -1367,6 +1426,124 @@ function renderMissingFile(): void {
   )
 }
 
+// ── plugin settings (kiro.json) ───────────────────────────────────────────────
+
+let settings: SettingsState | null = null
+
+/** Where kiro.json lives: next to the usage snapshot, else the first default location. */
+const settingsPath = (): string => `${usageDir ?? dirOf(USAGE_FILES[0]!)}/kiro.json`
+
+/**
+ * Turn a stored kiro.json value into what the form shows.
+ *
+ * @param key setting key
+ * @param stored the value in the file, or undefined when the file does not have it
+ * @returns bool for toggles, text for everything else ('' when not set)
+ */
+function toDraft(key: string, stored: unknown): DraftValue {
+  const def = SETTING_GROUPS.flatMap((g) => g.settings).find((d) => d.key === key)!
+  if (def.kind === 'bool') return typeof stored === 'boolean' ? stored : def.defaultText === 'on'
+  if (def.kind === 'json') return stored === undefined ? '' : JSON.stringify(stored, null, 2)
+  if (def.kind === 'select') return typeof stored === 'string' ? stored : def.defaultText
+  return stored === undefined ? '' : String(stored)
+}
+
+/** Read kiro.json into the form. A missing file is an error: the plugin creates it on start. */
+async function loadSettings(): Promise<void> {
+  const path = settingsPath()
+  const state: SettingsState = { path, loading: true, initial: {}, draft: {}, saving: false }
+  settings = state
+  drawSettings()
+  try {
+    const { content } = await host.readFile(path)
+    const file = JSON.parse(content) as Record<string, unknown>
+    for (const key of EDITABLE_KEYS) {
+      const value = toDraft(key, file[key])
+      state.initial[key] = value
+      state.draft[key] = value
+    }
+    state.loading = false
+  } catch (error) {
+    state.loading = false
+    state.loadError =
+      error instanceof HostRequestError && error.code === 'NOT_FOUND'
+        ? `${path} does not exist yet. Start OpenCode with the Kiro plugin once; it creates the file.`
+        : `Could not read ${path}: ${error instanceof Error ? error.message : String(error)}`
+  }
+  drawSettings()
+}
+
+/**
+ * Write the changed settings.
+ *
+ * Re-reads the file first and only replaces the changed keys, so anything else in
+ * it (keys of a later plugin version, api_key, idc_*) is kept exactly as it was.
+ */
+async function saveSettings(): Promise<void> {
+  const state = settings
+  if (!state || state.saving || firstError(state)) return
+  const keys = changedKeys(state)
+  if (!keys.length) return
+  state.saving = true
+  state.saveError = undefined
+  drawSettings()
+  try {
+    const { content } = await host.readFile(state.path)
+    const file = JSON.parse(content) as Record<string, unknown>
+    for (const key of keys) {
+      const def = SETTING_GROUPS.flatMap((g) => g.settings).find((d) => d.key === key)!
+      const raw = state.draft[key]
+      if (def.kind === 'bool') {
+        file[key] = raw === true
+        continue
+      }
+      const parsed = parseSetting(def, String(raw))
+      if ('error' in parsed) throw new Error(`${def.label}: ${parsed.error}`)
+      file[key] = parsed.value
+    }
+    await host.writeFile(state.path, `${JSON.stringify(file, null, 2)}\n`)
+    for (const key of keys) state.initial[key] = state.draft[key]!
+    state.savedCount = keys.length
+  } catch (error) {
+    state.saveError = `Not saved: ${error instanceof Error ? error.message : String(error)}`
+  }
+  state.saving = false
+  drawSettings()
+}
+
+/** Draw the settings view in place of the usage view. */
+function drawSettings(): void {
+  if (!settings) return
+  const scrollTop = root.scrollTop
+  clear()
+  const col = root.appendChild(el('div', 'wrap')).appendChild(el('div', 'col detail'))
+  renderSettings(col, settings, {
+    onBack: () => {
+      settings = null
+      repaint(true)
+    },
+    onSave: () => void saveSettings(),
+    onReset: () => {
+      const state = settings
+      if (!state) return
+      state.draft = { ...state.initial }
+      state.saveError = undefined
+      drawSettings()
+    }
+  })
+  root.scrollTop = scrollTop
+}
+
+/** Footer entry that opens the settings view. */
+function renderSettingsLink(parent: HTMLElement): void {
+  const btn = parent.appendChild(el('button', 'linkbtn', 'Plugin settings…'))
+  btn.setAttribute('type', 'button')
+  btn.addEventListener('click', () => {
+    resetScrollNext = true
+    void loadSettings()
+  })
+}
+
 // ── data read + paint ─────────────────────────────────────────────────────────
 
 let lastFileKey = ''
@@ -1387,7 +1564,7 @@ async function readUsageFile(): Promise<UsageFile> {
     USAGE_FILES.map(async (path) => {
       try {
         const { content } = await host.readFile(path)
-        return { ok: true as const, file: JSON.parse(content) as UsageFile }
+        return { ok: true as const, file: JSON.parse(content) as UsageFile, path }
       } catch (error) {
         return { ok: false as const, error }
       }
@@ -1397,7 +1574,10 @@ async function readUsageFile(): Promise<UsageFile> {
   let best: UsageFile | null = null
   for (const r of results) {
     if (!r.ok) continue
-    if (!best || (r.file.writtenAt ?? 0) > (best.writtenAt ?? 0)) best = r.file
+    if (!best || (r.file.writtenAt ?? 0) > (best.writtenAt ?? 0)) {
+      best = r.file
+      usageDir = dirOf(r.path)
+    }
   }
   if (best) return best
 
@@ -1429,6 +1609,7 @@ function paint(force = false): Promise<void> {
 }
 
 async function paintOnce(force: boolean): Promise<void> {
+  if (settings) return // the form owns #root; a poll would wipe what is being typed
   let file: UsageFile
   try {
     file = await readUsageFile()
@@ -1466,7 +1647,7 @@ async function paintOnce(force: boolean): Promise<void> {
 
   const key =
     JSON.stringify(file) +
-    `|${detailsOpen}|${accountIdx}|${currentSessionId ?? ''}|${detailId ?? ''}|${sortMode}|${rangeDays}|${showAllTools}|${showAllSessionTools ?? "-"}`
+    `|${detailsOpen}|${accountPicked ? selectedAccountId : ''}|${currentSessionId ?? ''}|${detailId ?? ''}|${sortMode}|${rangeDays}|${showAllTools}|${showAllSessionTools ?? "-"}`
   if (!force && key === lastFileKey) return
 
   // Keep the scroll position across a repaint so a poll never makes the panel jump.
@@ -1483,8 +1664,11 @@ async function paintOnce(force: boolean): Promise<void> {
     return
   }
 
-  const idx = ((accountIdx % file.accounts.length) + file.accounts.length) % file.accounts.length
-  const acc = file.accounts[idx]!
+  // Selected by id, so a reordered or shrunk account list never moves the view to another account.
+  const auto = defaultAccountId(file, currentSessionId)
+  const wanted = accountPicked ? selectedAccountId : auto
+  const acc =
+    file.accounts.find((a) => a.id === wanted) ?? file.accounts.find((a) => a.id === auto) ?? file.accounts[0]!
   // A burn[] that is still filling up after the metering switch is not a pace: drop it, so the
   // projection falls back to the exact month average instead of "≈ 11 cr/day, plenty left".
   const burn = recentBurn(file, acc, now)
@@ -1523,6 +1707,7 @@ async function paintOnce(force: boolean): Promise<void> {
   const footer = wrap.appendChild(el('div', 'footer'))
   const hasInsights = hasInsightFields(file)
   renderPlugin(footer, file.pluginVersion, file.pluginInstances ?? [], hasInsights)
+  renderSettingsLink(footer)
   renderFreshness(footer, file.writtenAt || now)
 
   root.scrollTop = scrollTop
@@ -1585,6 +1770,7 @@ host.onSession((session) => {
   }
   const nextTitle = session?.title ?? null
   if (next === currentSessionId && nextTitle === currentSessionTitle) return
+  if (next !== currentSessionId) accountPicked = false
   currentSessionId = next
   currentSessionTitle = nextTitle
   void paint(true)
@@ -1592,7 +1778,10 @@ host.onSession((session) => {
 
 // Escape leaves the drill-down, like the back button.
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && detailId) {
+  if (e.key === 'Escape' && settings && !settings.saving) {
+    settings = null
+    repaint(true)
+  } else if (e.key === 'Escape' && detailId) {
     detailId = null
     repaint(true)
   }

@@ -174,10 +174,18 @@ Then add the extension again in Settings → Extensions.
 - On a **remote** OpenChamber instance the clone runs on the server, so the Git
   fix above must be applied there.
 
+## Plugin settings
+
+The footer has a **Plugin settings…** link that edits the plugin's `kiro.json` (the one next to the
+snapshot it reads). Every setting has a short explanation, its default and validation. Saving
+re-reads the file and writes only the changed keys. The plugin reads `kiro.json` once at startup, so
+a change applies **after you restart OpenCode**; the panel says so.
+
 ## Permissions
 
-- `filesystem` — reads only `kiro-usage.json` (in `~/.config/opencode`, `%APPDATA%\opencode`
-  or `~/.servoy/opencode`).
+- `filesystem` — reads `kiro-usage.json` and reads and writes `kiro.json` (in `~/.config/opencode`,
+  `%APPDATA%\opencode` or `~/.servoy/opencode`). The panel only replaces the keys you changed in
+  `kiro.json`; `api_key` and the `idc_*` keys are never shown or edited.
 - `sessions` — lists project sessions to highlight the active chat.
 
 The latest plugin version is delivered by the plugin in the snapshot, so the panel

@@ -170,7 +170,12 @@ export const STYLES = `
   .acct-row:hover { background: var(--oc-hover); }
   .acct-row.on { border-color: var(--oc-border); background: var(--oc-hover); }
   .acct-mid { flex: 1; min-width: 0; }
-  .acct-name { font-size: 0.88em; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .acct-name { display: flex; align-items: center; gap: 0.45em; font-size: 0.88em; font-weight: 500; min-width: 0; }
+  .acct-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  /* One account's name tag, coloured like everywhere else. */
+  .acct-tag { display: inline-flex; align-items: center; gap: 0.35em; min-width: 0; max-width: 100%; }
+  .acct-tag-name { font-size: 0.95em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
   .acct-req { flex-shrink: 0; text-align: right; }
 
   /* Sessions */
@@ -192,8 +197,9 @@ export const STYLES = `
   .srow-figures { font-size: 0.92em; flex-shrink: 0; white-space: nowrap; }
   .srow-credits { font-weight: 500; }
   /* Project name shrinks first, so requests, age and failures stay readable. */
-  .srow-meta { display: flex; white-space: nowrap; overflow-wrap: normal; min-width: 0; }
+  .srow-meta { display: flex; flex-wrap: wrap; align-items: baseline; white-space: nowrap; overflow-wrap: normal; min-width: 0; max-width: 100%; }
   .srow-meta > span { flex-shrink: 0; }
+  .srow-meta > .srow-acct { flex-shrink: 0; max-width: 45%; }
   .srow-meta > .srow-proj { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .srow-turns { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
   .srow-path, .srow-split { font-size: 0.78em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; width: 100%; min-width: 0; box-sizing: border-box; }
@@ -244,4 +250,24 @@ export const STYLES = `
   @media (prefers-reduced-motion: reduce) {
     * { transition: none !important; }
   }
+
+  .set-notice { display: flex; align-items: flex-start; gap: 0.5em; padding: 0.6em 0.75em; border-radius: 0.5em; color: var(--oc-warning-text); background: color-mix(in srgb, var(--oc-warning) 14%, transparent); }
+  .set-row { display: flex; flex-direction: column; gap: 0.35em; padding: 0.7em 0; border-top: 1px solid var(--oc-border); }
+  .set-row.changed { box-shadow: inset 2px 0 0 var(--oc-primary); padding-left: 0.6em; }
+  .set-top { display: flex; align-items: baseline; justify-content: space-between; gap: 0.6em; flex-wrap: wrap; }
+  .set-label { font-size: 0.9em; font-weight: 600; }
+  .set-control { display: flex; align-items: center; gap: 0.6em; flex-wrap: wrap; }
+  .set-input { font: inherit; font-size: 0.88em; color: var(--oc-fg); background: var(--oc-bg); border: 1px solid var(--oc-border); border-radius: 0.4em; padding: 0.3em 0.55em; min-width: 0; }
+  .set-input:focus-visible { outline: 2px solid var(--oc-focus); outline-offset: 1px; }
+  .set-num { width: 9em; font-family: var(--oc-mono); }
+  .set-area { width: 100%; box-sizing: border-box; font-family: var(--oc-mono); resize: vertical; }
+  .set-check { width: 1.1em; height: 1.1em; accent-color: var(--oc-primary); }
+  .set-default { margin-left: auto; }
+  .set-story { font-size: 0.8em; line-height: 1.45; color: var(--oc-muted); }
+  .set-error, .set-error-text { color: var(--oc-error-text); }
+  .set-status { position: sticky; bottom: 0; display: flex; align-items: center; gap: 0.7em; flex-wrap: wrap; padding: 0.6em 0.8em; border-radius: 0.6em; background: var(--oc-elevated); border: 1px solid var(--oc-border); }
+  .set-saved { color: var(--oc-success-text); }
+  .set-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 0.4em; }
+  .set-save { font-size: 0.85em; font-weight: 600; padding: 0.35em 1em; border: 0; border-radius: 0.45em; cursor: pointer; color: var(--oc-primary-fg, var(--oc-bg)); background: var(--oc-primary); }
+  .set-save:disabled, .linkbtn:disabled { opacity: 0.45; cursor: default; }
 `
